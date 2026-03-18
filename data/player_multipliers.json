@@ -1,0 +1,204 @@
+{
+  "_meta": {
+    "match": "Manchester City vs Brentford",
+    "season": "2024/25",
+    "description": "Player brilliance multipliers based on 2024 season historical conversion rates. A value of 1.0 = league average. Values above 1.0 indicate a player who historically over-performs xG (clinical finisher); below 1.0 indicates under-performance.",
+    "how_to_update": "Change the multiplier values for the squad playing the video. Use jersey number OR name as the key. The system matches by closest player to the ball."
+  },
+
+  "home": {
+    "team_name": "Manchester City",
+    "players": {
+      "Haaland": {
+        "number": 9,
+        "multiplier": 1.38,
+        "notes": "Elite finisher. 27 goals from 20.4 xG in 2024 PL = 132% conversion."
+      },
+      "Foden": {
+        "number": 47,
+        "multiplier": 1.18,
+        "notes": "12 goals from 9.8 xG. Clinical in the box."
+      },
+      "De Bruyne": {
+        "number": 17,
+        "multiplier": 1.22,
+        "notes": "Exceptional from range. 7 goals from 5.5 xG + elite assists."
+      },
+      "Alvarez": {
+        "number": 19,
+        "multiplier": 1.12,
+        "notes": "11 goals from 9.6 xG before summer transfer."
+      },
+      "Bernardo": {
+        "number": 20,
+        "multiplier": 1.04,
+        "notes": "4 goals from 3.7 xG. Reliable but not prolific."
+      },
+      "Grealish": {
+        "number": 10,
+        "multiplier": 0.88,
+        "notes": "2 goals from 3.1 xG. Historically under-performs xG."
+      },
+      "Doku": {
+        "number": 11,
+        "multiplier": 0.94,
+        "notes": "4 goals from 4.5 xG. Creates more than he finishes."
+      },
+      "Kovacic": {
+        "number": 8,
+        "multiplier": 0.82,
+        "notes": "2 goals from 2.8 xG. Midfielder, rarely shoots."
+      },
+      "Rodri": {
+        "number": 16,
+        "multiplier": 0.96,
+        "notes": "3 goals from 3.2 xG. Occasional long-range strikes."
+      },
+      "Gvardiol": {
+        "number": 24,
+        "multiplier": 0.93,
+        "notes": "5 goals from 4.8 xG. Strong headers from set pieces."
+      },
+      "Walker": {
+        "number": 2,
+        "multiplier": 0.78,
+        "notes": "1 goal from 1.5 xG. Full-back, rarely in shooting positions."
+      },
+      "Stones": {
+        "number": 5,
+        "multiplier": 0.85,
+        "notes": "2 goals from 2.5 xG. Mainly headers."
+      },
+      "Dias": {
+        "number": 3,
+        "multiplier": 0.82,
+        "notes": "1 goal from 1.6 xG. Centre-back."
+      },
+      "Akanji": {
+        "number": 25,
+        "multiplier": 0.8,
+        "notes": "0 goals from 1.2 xG. Rarely attempts shots."
+      },
+      "Lewis": {
+        "number": 82,
+        "multiplier": 0.9,
+        "notes": "1 goal from 1.1 xG. Young full-back."
+      },
+      "Nunes": {
+        "number": 27,
+        "multiplier": 1.05,
+        "notes": "3 goals from 2.8 xG. Box-to-box midfielder."
+      },
+      "Savinho": {
+        "number": 26,
+        "multiplier": 0.98,
+        "notes": "2 goals from 2.1 xG. First PL season, settling in."
+      },
+      "McAtee": {
+        "number": 87,
+        "multiplier": 0.95,
+        "notes": "Limited minutes. Promising youth player."
+      },
+      "Ortega": {
+        "number": 18,
+        "multiplier": 0.5,
+        "notes": "Goalkeeper. Should never be the shooter."
+      },
+      "Ederson": { "number": 31, "multiplier": 0.5, "notes": "Goalkeeper." }
+    }
+  },
+
+  "away": {
+    "team_name": "Brentford",
+    "players": {
+      "Mbeumo": {
+        "number": 19,
+        "multiplier": 1.28,
+        "notes": "13 goals from 10.1 xG. Brentford's top scorer in 2024, clinical."
+      },
+      "Wissa": {
+        "number": 11,
+        "multiplier": 1.18,
+        "notes": "10 goals from 8.2 xG. Powerful finisher."
+      },
+      "Toney": {
+        "number": 17,
+        "multiplier": 1.3,
+        "notes": "Elite finisher when available. Penalty specialist."
+      },
+      "Schade": {
+        "number": 14,
+        "multiplier": 0.97,
+        "notes": "4 goals from 4.2 xG. Pace merchant, average finishing."
+      },
+      "Damsgaard": {
+        "number": 23,
+        "multiplier": 0.92,
+        "notes": "2 goals from 2.3 xG. Creative but not prolific."
+      },
+      "Jensen": {
+        "number": 8,
+        "multiplier": 0.84,
+        "notes": "1 goal from 1.4 xG. Deep-lying midfielder."
+      },
+      "Janelt": {
+        "number": 27,
+        "multiplier": 0.86,
+        "notes": "2 goals from 2.5 xG. Box-to-box energy, average finishing."
+      },
+      "Norgaard": {
+        "number": 6,
+        "multiplier": 0.8,
+        "notes": "1 goal from 1.8 xG. Defensive midfielder."
+      },
+      "Collins": {
+        "number": 22,
+        "multiplier": 0.88,
+        "notes": "2 goals from 2.4 xG. Aerial threat from set pieces."
+      },
+      "Pinnock": {
+        "number": 5,
+        "multiplier": 0.82,
+        "notes": "1 goal from 1.3 xG. Centre-back."
+      },
+      "Mee": {
+        "number": 16,
+        "multiplier": 0.78,
+        "notes": "0 goals from 0.9 xG. Experienced CB, rarely shoots."
+      },
+      "Henry": {
+        "number": 3,
+        "multiplier": 0.85,
+        "notes": "1 goal from 1.2 xG. Attack-minded full-back."
+      },
+      "Lewis-Potter": {
+        "number": 7,
+        "multiplier": 1.02,
+        "notes": "3 goals from 2.9 xG. Versatile winger."
+      },
+      "Ajer": {
+        "number": 20,
+        "multiplier": 0.8,
+        "notes": "0 goals from 0.7 xG. Centre-back / full-back."
+      },
+      "Roerslev": {
+        "number": 30,
+        "multiplier": 0.82,
+        "notes": "0 goals from 0.5 xG. Full-back."
+      },
+      "Flekken": { "number": 1, "multiplier": 0.5, "notes": "Goalkeeper." },
+      "Maupay": {
+        "number": 9,
+        "multiplier": 1.08,
+        "notes": "5 goals from 4.6 xG. Decent poacher."
+      },
+      "Carvalho": {
+        "number": 28,
+        "multiplier": 0.98,
+        "notes": "2 goals from 2.1 xG. Loanee, creative midfielder."
+      }
+    }
+  },
+
+  "default_multiplier": 1.0
+}

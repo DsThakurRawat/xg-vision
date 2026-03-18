@@ -1,0 +1,47 @@
+[![Roboflow Notebooks](https://media.roboflow.com/notebooks/template/bannertest2-2.png?ik-sdk-version=javascript-1.4.3&updatedAt=1672932710194)](https://github.com/roboflow/notebooks)
+
+# Basketball AI: Make or Miss - Jumpshot Detection
+
+---
+
+[![colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/roboflow-ai/notebooks/blob/main/notebooks/basketball-ai-make-or-miss-jumpshot-detection.ipynb)
+
+![3-second-violations-1](https://media.roboflow.com/notebooks/basketball-ai-make-or-miss-jumpshot-detection.png)
+## Before you start
+### Configure your API key
+
+- Go to your [`Roboflow Settings`](https://app.roboflow.com/settings/api) page. Click `Copy`. This will place your private key in the clipboard.
+- In Colab, go to the left pane and click on `Secrets` (🔑). Store Roboflow API Key under the name `ROBOFLOW_API_KEY`.
+### Select the runtime
+
+Let's make sure that we have access to GPU. We can use `nvidia-smi` command to do that. In case of any problems navigate to `Edit` -> `Notebook settings` -> `Hardware accelerator`, set it to `GPU`, and then click `Save`.
+**NOTE:** To make it easier for us to manage datasets, images and models we create a `HOME` constant.
+### Install dependencies
+
+**Note:** These commands install all the libraries required for this notebook. The `gdown` library is used to download example data from Google Drive. We use `inference-gpu` to run RF-DETR for player detection and a keypoint detection model for basketball court key points on GPUs. The `supervision` library is used to parse, process, and visualize model results, and the `sports` package provides basketball-specific utilities for analytics. This setup ensures you have everything needed for player detection, keypoint detection, and basketball analytics on GPU.
+**Note:** Set the ONNX Runtime execution provider to CUDA to ensure model inference runs on the GPU.
+**Note:** Download the sample video file using `gdown`. This file will be used for testing player detection and tracking.
+### Imports
+## ball, number, player, referee and basket detection
+
+**Note:** The model used in this notebook detects the following classes: `ball`, `ball-in-basket`, `number`, `player`, `player-in-possession`, `player-jump-shot`, `player-layup-dunk`, `player-shot-block`, `referee`, and `rim`. These classes enable tracking of game events, player actions, and ball location for basketball analytics.
+## detect jump-shots
+## visualize jump-shots
+## detect basketball court keypoints
+## detect basketball court keypoints with high confidence
+## mark jump-shot location
+## detect shot events
+## end-to-end multi-video processing
+<div align="center">
+  <p>
+    Looking for more tutorials or have questions?
+    Check out our <a href="https://github.com/roboflow/notebooks">GitHub repo</a> for more notebooks,
+    or visit our <a href="https://discord.gg/GbfgXGJ8Bk">discord</a>.
+  </p>
+  
+  <p>
+    <strong>If you found this helpful, please consider giving us a ⭐
+    <a href="https://github.com/roboflow/notebooks">on GitHub</a>!</strong>
+  </p>
+
+</div>
