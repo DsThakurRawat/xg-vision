@@ -26,7 +26,66 @@ from src.cv_integration import (
 )
 from pG_vision.transformer_tracker import TransformerTracker
 
+import time
+import threading
+from queue import Queue, Empty
+
 logger = logging.getLogger(__name__)
+
+class ThreadedVideoReader:
+    def __init__(self, cap, max_queue=64):
+        self.cap = cap
+        self.q = Queue(maxsize=max_queue)
+        self.stopped = False
+        self.t = threading.Thread(target=self._update, daemon=True)
+        self.t.start()
+        
+    def _update(self):
+        while not self.stopped:
+            if not self.q.full():
+                ret, frame = self.cap.read()
+                if not ret:
+                    self.stopped = True
+                    break
+                self.q.put(frame)
+            else:
+                time.sleep(0.01)
+                
+    def read(self):
+        try:
+            return True, self.q.get(timeout=2.0)
+        except Empty:
+            if self.stopped:
+                return False, None
+            else:
+                return True, self.q.get()
+                
+    def release(self):
+        self.stopped = True
+        self.t.join()
+
+class ThreadedVideoWriter:
+    def __init__(self, out, max_queue=64):
+        self.out = out
+        self.q = Queue(maxsize=max_queue)
+        self.stopped = False
+        self.t = threading.Thread(target=self._write_loop, daemon=True)
+        self.t.start()
+        
+    def _write_loop(self):
+        while not self.stopped or not self.q.empty():
+            try:
+                frame = self.q.get(timeout=0.1)
+                self.out.write(frame)
+            except Empty:
+                pass
+                
+    def write(self, frame):
+        self.q.put(frame)
+        
+    def release(self):
+        self.stopped = True
+        self.t.join()
 
 
 class PGVideoProcessor:
@@ -381,35 +440,60 @@ if __name__ == "__main__":
     
     logger.info(f"Video: {w}x{h}, {total_frames} frames")
     
+    # Init background threads
+    reader = ThreadedVideoReader(cap, max_queue=64)
+    writer = ThreadedVideoWriter(out, max_queue=64)
+    
     frame_idx = 0
+    batch_size = 8
+    
     with tqdm(total=total_frames, desc="pG Vision Processing", unit="frame") as pbar:
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
-            
-            try:
-                if frame_idx % processor.frame_skip_interval == 0:
-                    if args.model == "rtdetr":
-                        detections = processor.detector.detect_and_track(frame)
-                    else:
-                        detections = processor.detector.detect_and_track_advanced(frame)
-                    
-                    drawn = processor.draw_overlay(frame, detections, show_tactics=args.show_tactics)
-                    processor.last_drawn_frame = drawn
-                else:
-                    drawn = processor.last_drawn_frame if processor.last_drawn_frame is not None else frame
+        while True:
+            # Gather batch
+            frames = []
+            for _ in range(batch_size):
+                ret, frame = reader.read()
+                if not ret or frame is None:
+                    break
+                frames.append(frame)
                 
-                out.write(drawn)
-            except Exception as e:
-                logger.error(f"Frame {frame_idx}: {e}")
-                raise
+            if not frames:
+                break
+                
+            actual_batch_size = len(frames)
             
-            frame_idx += 1
-            pbar.update(1)
+            # Predict batch
+            try:
+                if args.model == "rtdetr":
+                    if hasattr(processor.detector, 'detect_and_track_batch'):
+                        batch_detections = processor.detector.detect_and_track_batch(frames)
+                    else:
+                        batch_detections = [processor.detector.detect_and_track(f) for f in frames]
+                else:
+                    batch_detections = [processor.detector.detect_and_track_advanced(f) for f in frames]
+                    
+                for i in range(actual_batch_size):
+                    det = batch_detections[i]
+                    frame = frames[i]
+                    if frame_idx % processor.frame_skip_interval == 0:
+                        drawn = processor.draw_overlay(frame, det, show_tactics=args.show_tactics)
+                        processor.last_drawn_frame = drawn
+                    else:
+                        drawn = processor.last_drawn_frame if processor.last_drawn_frame is not None else frame
+                    
+                    writer.write(drawn)
+                    frame_idx += 1
+                    pbar.update(1)
+                    
+            except Exception as e:
+                logger.error(f"Batch processing error around frame {frame_idx}: {e}")
+                raise
+                
             if args.max_frames and frame_idx >= args.max_frames:
                 break
     
+    reader.release()
+    writer.release()
     cap.release()
     out.release()
     logger.info(f"✅ Processed {frame_idx} frames → {args.output}")

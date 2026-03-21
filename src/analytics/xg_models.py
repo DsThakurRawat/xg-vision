@@ -203,13 +203,11 @@ class XGVisionModel:
         "gk_off_line_score": 0.6,         # Major factor!
         "defenders_in_triangle": -0.25,
         "pressure_score": -0.4,
-        "nearest_defender_distance": 0.05,
         "is_one_on_one": 0.5,
         
         # Sequence context (NEW)
         "is_counter_attack": 0.25,
         "is_fast_break": 0.15,
-        "buildup_speed": 0.02,
         
         # Game state (NEW)
         "is_late_game": 0.05,
@@ -420,6 +418,31 @@ class XGVisionModel:
             "xg_difference": xg_vision - base_xg,
             "xg_difference_pct": (xg_vision - base_xg) / base_xg * 100 if base_xg > 0 else 0,
         }
+
+    def predict_xg_vision_batch(
+        self,
+        locations: List[ShotLocation],
+        defenses: List[DefensiveContext],
+        shot_contexts: List[ShotContext],
+        game_states: List[GameState],
+        sequences: List[SequenceContext],
+        player_ids: Optional[List[Optional[str]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Batched version of predict_xg_vision for inference performance.
+        Takes lists of inputs and returns a list of results.
+        """
+        batch_size = len(locations)
+        if player_ids is None:
+            player_ids = [None] * batch_size
+            
+        results = []
+        for i in range(batch_size):
+            results.append(self.predict_xg_vision(
+                locations[i], defenses[i], shot_contexts[i],
+                game_states[i], sequences[i], player_ids[i]
+            ))
+        return results
 
 
 # =============================================================================
