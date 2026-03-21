@@ -230,19 +230,9 @@ class XGFeatureExtractor:
         
         return {
             "distance_to_goal": distance,
-            "distance_squared": distance ** 2,  # non-linear effect
+            "distance_squared": distance ** 2,
             "angle_to_goal": angle,
-            "angle_squared": angle ** 2,
-            "log_distance": np.log(distance + 1),
             "centrality": centrality,
-            "x_position": location.x,
-            "y_position": location.y,
-            "is_six_yard_box": float(is_six_yard_box),
-            "is_penalty_area": float(is_penalty_area),
-            "is_outside_box": float(not is_penalty_area),
-            # Interaction terms
-            "distance_x_angle": distance * angle,
-            "distance_x_centrality": distance * centrality,
         }
     
     def extract_defensive_features(
@@ -273,57 +263,22 @@ class XGFeatureExtractor:
         
         return {
             "defenders_in_triangle": defense.defenders_in_triangle,
-            "triangle_blockage": triangle_blockage,
-            "nearest_defender_distance": defense.nearest_defender_distance,
             "pressure_score": defense.pressure_score,
             "is_one_on_one": float(defense.is_one_on_one),
-            "gk_off_line_distance": gk_off_line,
             "gk_off_line_score": defense.gk_off_line_score(),
-            "gk_positioning_error": gk_positioning_error,
-            # Interaction: open goal situation
             "open_goal_factor": gk_off_line * (1 - triangle_blockage),
-            # Pressure interaction with distance
-            "pressure_x_distance": defense.pressure_score * location.distance_to_goal(),
         }
     
     def extract_shot_context_features(self, context: ShotContext) -> Dict[str, float]:
         """Extract shot context features."""
         
         features = {
-            # Body part (one-hot)
-            "is_right_foot": float(context.body_part == BodyPart.RIGHT_FOOT),
-            "is_left_foot": float(context.body_part == BodyPart.LEFT_FOOT),
-            "is_header": float(context.body_part == BodyPart.HEAD),
-            
-            # Technique difficulty
             "is_volley": float(context.technique in [
                 ShotTechnique.VOLLEY, 
                 ShotTechnique.HALF_VOLLEY
             ]),
-            "is_difficult_technique": float(context.technique in [
-                ShotTechnique.OVERHEAD_KICK,
-                ShotTechnique.BACKHEEL,
-                ShotTechnique.DIVING_HEADER
-            ]),
-            
-            # Play pattern
-            "is_counter_attack": float(context.play_pattern == PlayPattern.COUNTER_ATTACK),
-            "is_set_piece": float(context.play_pattern in [
-                PlayPattern.SET_PIECE,
-                PlayPattern.FREE_KICK,
-                PlayPattern.CORNER
-            ]),
-            "is_penalty": float(context.play_pattern == PlayPattern.PENALTY),
-            
-            # Assist type
-            "is_through_ball_assist": float(context.assist_type == AssistType.THROUGH_BALL),
-            "is_cross_assist": float(context.assist_type == AssistType.CROSS),
-            "is_cutback_assist": float(context.assist_type == AssistType.CUTBACK),
-            
-            # Other context
             "is_first_time": float(context.is_first_time),
             "is_big_chance": float(context.is_big_chance),
-            "touches_before_shot": min(context.touches_before_shot, 5),
         }
         
         return features
@@ -332,18 +287,9 @@ class XGFeatureExtractor:
         """Extract game state features."""
         
         return {
-            "minute": state.minute,
-            "normalized_minute": state.normalized_minute(),
             "is_late_game": float(state.minute >= 75),
-            "is_early_game": float(state.minute <= 15),
-            "goal_difference": np.clip(state.goal_difference, -3, 3),
-            "is_winning": float(state.goal_difference > 0),
-            "is_losing": float(state.goal_difference < 0),
-            "is_drawing": float(state.goal_difference == 0),
             "is_home": float(state.is_home),
-            # Pressure situations
             "chasing_game": float(state.goal_difference < 0 and state.minute >= 60),
-            "protecting_lead": float(state.goal_difference > 0 and state.minute >= 75),
         }
     
     def extract_sequence_features(self, sequence: SequenceContext) -> Dict[str, float]:
@@ -352,16 +298,8 @@ class XGFeatureExtractor:
         buildup_speed = sequence.buildup_speed()
         
         return {
-            "sequence_length": min(sequence.sequence_length, 15),
-            "sequence_duration": min(sequence.sequence_duration, 30),
             "is_counter_attack": float(sequence.is_counter_attack),
             "is_fast_break": float(sequence.is_fast_break),
-            "buildup_speed": buildup_speed,
-            "is_quick_attack": float(buildup_speed > 10),  # >10 m/s
-            "is_patient_buildup": float(
-                sequence.sequence_length > 8 and 
-                sequence.sequence_duration > 15
-            ),
         }
     
     def extract_all_features(

@@ -430,3 +430,115 @@ class TransformerTracker:
             output_detections.append(d)
         
         return output_detections
+
+    def detect_and_track_batch(self, frames: List[np.ndarray], conf_threshold: float = 0.3) -> List[List[Detection]]:
+        """
+        Batched implementation for ultra-fast processing using RT-DETR/YOLO batched inference.
+        ByteTrack and TeamClassifier are still stateful and process sequentially over the batched detections.
+        """
+        import supervision as sv
+        
+        if self.use_roboflow or self.fallback_model is None:
+            return [self.detect_and_track(f, conf_threshold) for f in frames]
+            
+        # 1. Batched GPU inference
+        results = self.fallback_model(frames, conf=conf_threshold, verbose=False,
+                                      device=self.device, half=self.half)
+                                      
+        batch_output = []
+        for frame_idx, result in enumerate(results):
+            raw_detections = sv.Detections.from_ultralytics(result)
+            frame = frames[frame_idx]
+            
+            if raw_detections is None or len(raw_detections) == 0:
+                batch_output.append([])
+                continue
+                
+            # COCO model fallback: 0=person, 32=sports_ball
+            person_mask = raw_detections.class_id == 0
+            ball_mask = raw_detections.class_id == 32
+            
+            ball_det = raw_detections[ball_mask]
+            if len(ball_det) > 0:
+                ball_det.xyxy = sv.pad_boxes(xyxy=ball_det.xyxy, px=10)
+            
+            non_ball = raw_detections[person_mask]
+            non_ball = non_ball.with_nms(threshold=0.5, class_agnostic=True)
+            non_ball = self.tracker.update_with_detections(detections=non_ball)
+            
+            player_det = non_ball
+            gk_det = sv.Detections.empty()
+            referee_det = sv.Detections.empty()
+            
+            # Team classification
+            if len(player_det) > 0:
+                player_crops = [sv.crop_image(frame, xyxy) for xyxy in player_det.xyxy]
+                if not self.team_classifier_fitted:
+                    valid_for_buffer = [c for c in player_crops if self._is_valid_crop(c)]
+                    self._crop_buffer.extend(valid_for_buffer)
+                    if len(self._crop_buffer) >= 20:
+                        self._fit_team_classifier(self._crop_buffer)
+                
+                if self.team_classifier_fitted and self.team_classifier is not None:
+                    valid_mask = [self._is_valid_crop(c) for c in player_crops]
+                    valid_crops = [c for c, v in zip(player_crops, valid_mask) if v]
+                    
+                    if valid_crops:
+                        try:
+                            predictions = self.team_classifier.predict(valid_crops)
+                            full_predictions = np.zeros(len(player_crops), dtype=int)
+                            j = 0
+                            for i, v in enumerate(valid_mask):
+                                if v:
+                                    full_predictions[i] = predictions[j]
+                                    j += 1
+                            player_det.class_id = full_predictions
+                        except Exception as e:
+                            centers = player_det.get_anchors_coordinates(sv.Position.BOTTOM_CENTER)
+                            median_x = np.median(centers[:, 0])
+                            player_det.class_id = np.array(
+                                [0 if c[0] < median_x else 1 for c in centers], dtype=int
+                            )
+                    else:
+                        centers = player_det.get_anchors_coordinates(sv.Position.BOTTOM_CENTER)
+                        median_x = np.median(centers[:, 0])
+                        player_det.class_id = np.array(
+                            [0 if c[0] < median_x else 1 for c in centers], dtype=int
+                        )
+                else:
+                    centers = player_det.get_anchors_coordinates(sv.Position.BOTTOM_CENTER)
+                    median_x = np.median(centers[:, 0])
+                    player_det.class_id = np.array(
+                        [0 if c[0] < median_x else 1 for c in centers], dtype=int
+                    )
+            
+            output_detections = []
+            
+            for i in range(len(ball_det)):
+                x1, y1, x2, y2 = map(int, ball_det.xyxy[i])
+                center = ((x1+x2)//2, (y1+y2)//2)
+                d = Detection(
+                    class_id=0, class_name="ball",
+                    confidence=float(ball_det.confidence[i]) if ball_det.confidence is not None else 0.5,
+                    bbox=(x1, y1, x2, y2), center=center, track_id=None
+                )
+                output_detections.append(d)
+            
+            for det_group, cls_name in [(player_det, "player"), (gk_det, "player")]:
+                for i in range(len(det_group)):
+                    x1, y1, x2, y2 = map(int, det_group.xyxy[i])
+                    center = ((x1+x2)//2, (y1+y2)//2)
+                    tid = int(det_group.tracker_id[i]) if det_group.tracker_id is not None else None
+                    team_id = int(det_group.class_id[i]) if det_group.class_id is not None else -1
+                    
+                    d = Detection(
+                        class_id=team_id, class_name=cls_name,
+                        confidence=float(det_group.confidence[i]) if det_group.confidence is not None else 0.5,
+                        bbox=(x1, y1, x2, y2), center=center, track_id=tid
+                    )
+                    d.team = "home" if team_id == 0 else "away"
+                    output_detections.append(d)
+                    
+            batch_output.append(output_detections)
+            
+        return batch_output
