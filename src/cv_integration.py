@@ -162,8 +162,8 @@ class HomographyTransformer:
         transformed = transformed / transformed[2]  # Normalize
         
         return PitchCoordinate(
-            x=float(transformed[0]),
-            y=float(transformed[1])
+            x=float(transformed[0].item()),
+            y=float(transformed[1].item())
         )
     
     def pitch_to_pixel(self, pitch_point: PitchCoordinate) -> Tuple[int, int]:
