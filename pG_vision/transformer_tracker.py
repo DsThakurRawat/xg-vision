@@ -22,9 +22,8 @@ import cv2
 import logging
 import requests
 import base64
-from collections import deque
 from typing import List, Tuple, Optional, Dict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +44,7 @@ try:
 except ImportError:
     ULTRALYTICS_AVAILABLE = False
 
-from src.cv_integration import Detection, PITCH_LENGTH, PITCH_WIDTH
+from src.cv_integration import Detection, BaseDetector, PITCH_LENGTH, PITCH_WIDTH
 
 # =============================================================================
 # INFERENCE SERVER CLIENT
@@ -165,7 +164,7 @@ REFEREE_ID = 3
 # MAIN TRACKER
 # =============================================================================
 
-class TransformerTracker:
+class TransformerTracker(BaseDetector):
     """
     Football AI tracker using the Roboflow approach:
     - Roboflow Inference Server for detection (with RT-DETR/YOLO fallback)
@@ -191,9 +190,9 @@ class TransformerTracker:
             try:
                 self.fallback_model = RTDETR(model_path)
                 logger.info(f"Using RT-DETR fallback: {model_path}")
-            except:
+            except Exception as e:
+                logger.warning(f"Could not load RT-DETR: {e}. Trying YOLOv8n.")
                 self.fallback_model = YOLO("yolov8n.pt")
-                logger.info("Using YOLOv8n fallback")
         
         # 3. ByteTrack tracker (from supervision)
         self.tracker = sv.ByteTrack()
@@ -283,6 +282,11 @@ class TransformerTracker:
         
         return np.array(result)
     
+    def detect(self, frame: np.ndarray, conf_threshold: float = 0.3) -> List[Detection]:
+        """Perform raw detection without multi-frame tracking logic integration here."""
+        # For this tracker, we usually want joint detection and tracking
+        return self.detect_and_track(frame, conf_threshold)
+
     def detect_and_track(self, frame: np.ndarray, conf_threshold: float = 0.3) -> List[Detection]:
         """
         Run full detection + tracking + team assignment pipeline.

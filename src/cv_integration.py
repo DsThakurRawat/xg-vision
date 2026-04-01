@@ -18,9 +18,15 @@ LinkedIn: linkedin.com/in/rishabhvats9
 
 import numpy as np
 import cv2
-from dataclasses import dataclass
+from pydantic import BaseModel, Field, field_validator
+from abc import ABC, abstractmethod
 from typing import List, Tuple, Optional, Dict
 from pathlib import Path
+import logging
+from src.config import settings
+from src.keypoint_tracker import PitchKeypointDetector, REFERENCE_KEYPOINTS_METERS
+
+logger = logging.getLogger(__name__)
 
 # Try to import ultralytics (YOLOv8)
 try:
@@ -35,20 +41,22 @@ except ImportError:
 # CONSTANTS
 # =============================================================================
 
-# Standard pitch dimensions (meters)
-PITCH_LENGTH = 105.0
-PITCH_WIDTH = 68.0
+# Standard pitch dimensions from settings
+PITCH_LENGTH = settings.PITCH_LENGTH
+PITCH_WIDTH = settings.PITCH_WIDTH
 GOAL_CENTER = (PITCH_LENGTH, PITCH_WIDTH / 2)
 
-# Colors for visualization (BGR format for OpenCV)
+# Colors for visualization from settings
+# We map any missing tactical colors to defaults
+_BASE_COLORS = settings.COLORS
 COLORS = {
-    "player_home": (0, 0, 255),      # Red
-    "player_away": (255, 0, 0),      # Blue
-    "goalkeeper": (0, 255, 255),     # Yellow
-    "ball": (0, 255, 0),             # Green
-    "referee": (128, 128, 128),      # Gray
-    "xg_box": (0, 0, 0),             # Black background
-    "xg_text": (255, 255, 255),      # White text
+    "player_home": _BASE_COLORS.get("home", (0, 0, 255)),
+    "player_away": _BASE_COLORS.get("away", (255, 0, 0)),
+    "goalkeeper": _BASE_COLORS.get("gk", (0, 255, 255)),
+    "ball": _BASE_COLORS.get("ball", (0, 255, 0)),
+    "referee": _BASE_COLORS.get("referee", (128, 128, 128)),
+    "xg_box": (15, 15, 15),
+    "xg_text": (255, 255, 255),
 }
 
 # Detection classes (for pre-trained football model)
@@ -61,39 +69,77 @@ DETECTION_CLASSES = {
 
 
 # =============================================================================
-# DATA CLASSES
+# DATA MODELS (PYDANTIC)
 # =============================================================================
 
-@dataclass
-class Detection:
-    """Single object detection."""
+class Detection(BaseModel):
+    """
+    Represents a single object detection in a video frame.
+    
+    Attributes:
+        class_id (int): The numeric ID of the detected class.
+        class_name (str): The human-readable name of the class (e.g., 'player').
+        confidence (float): Detection confidence score in [0, 1].
+        bbox (Tuple[int, int, int, int]): Bounding box (x1, y1, x2, y2) in pixels.
+        center (Tuple[int, int]): Center point (x, y) in pixels.
+        track_id (Optional[int]): Unique tracking ID across frames.
+        team (Optional[str]): Assigned team ('home' or 'away').
+    """
     class_id: int
     class_name: str
-    confidence: float
-    bbox: Tuple[int, int, int, int]  # x1, y1, x2, y2 in pixels
-    center: Tuple[int, int]  # center point in pixels
+    confidence: float = Field(ge=0.0, le=1.0)
+    bbox: Tuple[int, int, int, int]
+    center: Tuple[int, int]
     track_id: Optional[int] = None
-    team: Optional[str] = None  # "home", "away", or None
+    team: Optional[str] = None
     
     @property
     def bottom_center(self) -> Tuple[int, int]:
-        """Get bottom center of bbox (feet position)."""
+        """
+        Get the bottom-center point of the bounding box.
+        
+        Typically represents the feet of a player for better pitch mapping.
+        
+        Returns:
+            Tuple[int, int]: (x, y) coordinates.
+        """
         x1, y1, x2, y2 = self.bbox
         return ((x1 + x2) // 2, y2)
 
 
-@dataclass
-class PitchCoordinate:
-    """Real-world pitch coordinate in meters."""
-    x: float  # 0-105 (length)
-    y: float  # 0-68 (width)
+class PitchCoordinate(BaseModel):
+    """
+    Represents a real-world position on the football pitch.
+    
+    Attributes:
+        x (float): The length-wise position (0-105m).
+        y (float): The width-wise position (0-68m).
+    """
+    x: float = Field(default=0.0, ge=-10, le=115)  # Allow slight buffer outside
+    y: float = Field(default=0.0, ge=-10, le=78)
+    
+    @field_validator('x')
+    @classmethod
+    def validate_x(cls, v: float) -> float:
+        """Ensure x is within relative bounds."""
+        return v
     
     def distance_to_goal(self) -> float:
-        """Distance to center of goal."""
+        """
+        Calculate Euclidean distance to the center of the attacking goal.
+        
+        Returns:
+            float: Distance in meters.
+        """
         return np.sqrt((PITCH_LENGTH - self.x)**2 + (PITCH_WIDTH/2 - self.y)**2)
     
     def angle_to_goal(self) -> float:
-        """Angle to goal in degrees."""
+        """
+        Calculate the visual angle to the goal face.
+        
+        Returns:
+            float: Angle in degrees.
+        """
         goal_left = (PITCH_LENGTH, PITCH_WIDTH/2 - 3.66)
         goal_right = (PITCH_LENGTH, PITCH_WIDTH/2 + 3.66)
         
@@ -105,7 +151,7 @@ class PitchCoordinate:
         mag2 = np.sqrt(v2[0]**2 + v2[1]**2)
         
         cos_angle = dot / (mag1 * mag2 + 1e-6)
-        return np.degrees(np.arccos(np.clip(cos_angle, -1, 1)))
+        return float(np.degrees(np.arccos(np.clip(cos_angle, -1, 1))))
 
 
 # =============================================================================
@@ -127,6 +173,10 @@ class HomographyTransformer:
         # Pitch template dimensions (in pixels for visualization)
         self.template_width = 1050  # 10 pixels per meter
         self.template_height = 680
+        
+        # EMA Smoothing for Homography
+        self.ema_alpha = 0.2  # Smoothing factor (0 = static, 1 = no smoothing)
+        self._prev_H = None
     
     def calibrate_from_points(
         self,
@@ -148,8 +198,36 @@ class HomographyTransformer:
         dst = np.array(pitch_points, dtype=np.float32)
         
         # Compute homography
-        self.H, _ = cv2.findHomography(src, dst)
+        H, _ = cv2.findHomography(src, dst)
+        
+        # Apply EMA smoothing
+        if self._prev_H is not None:
+            H = self.ema_alpha * H + (1 - self.ema_alpha) * self._prev_H
+            
+        self.H = H
+        self._prev_H = H
         self.H_inv = np.linalg.inv(self.H)
+        
+    def update_from_keypoints(self, detected_points: Dict[int, Tuple[int, int]]):
+        """
+        Update homography from detected pitch keypoints.
+        
+        Args:
+            detected_points: Dict { keypoint_id: (x_pixel, y_pixel) }
+        """
+        image_pts = []
+        pitch_pts = []
+        
+        for k_id, pixel_pos in detected_points.items():
+            if k_id in REFERENCE_KEYPOINTS_METERS:
+                image_pts.append(pixel_pos)
+                pitch_pts.append(REFERENCE_KEYPOINTS_METERS[k_id])
+                
+        if len(image_pts) >= 4:
+            self.calibrate_from_points(image_pts, pitch_pts)
+            return True
+            
+        return False
     
     def pixel_to_pitch(self, pixel_point: Tuple[int, int]) -> PitchCoordinate:
         """Convert pixel coordinates to pitch coordinates."""
@@ -205,10 +283,26 @@ class HomographyTransformer:
 
 
 # =============================================================================
-# PLAYER DETECTOR
+# DETECTOR INTERFACES (OOP)
 # =============================================================================
 
-class FootballDetector:
+class BaseDetector(ABC):
+    """
+    Abstract Base Class for all football-related detection engines.
+    """
+    
+    @abstractmethod
+    def detect(self, frame: np.ndarray, conf_threshold: float = 0.5) -> List[Detection]:
+        """Performs raw detection on a single frame."""
+        pass
+        
+    @abstractmethod
+    def detect_and_track(self, frame: np.ndarray, conf_threshold: float = 0.5) -> List[Detection]:
+        """Performs detection and ID-tracking across frames."""
+        pass
+
+
+class FootballDetector(BaseDetector):
     """
     Detects players, ball, and goalkeeper using YOLOv8.
     """
@@ -277,9 +371,14 @@ class FootballDetector:
         conf_threshold: float = 0.5
     ) -> List[Detection]:
         """
-        Detect and track objects across frames.
+        Detect and track objects across frames using ByteTrack.
         
-        Uses ByteTrack for consistent IDs.
+        Args:
+            frame (np.ndarray): The input video frame.
+            conf_threshold (float): Confidence threshold for detections.
+            
+        Returns:
+            List[Detection]: A list of tracked detections with consistent IDs.
         """
         results = self.model.track(frame, persist=True, verbose=False)[0]
         detections = []
@@ -312,7 +411,7 @@ class FootballDetector:
                 confidence=conf,
                 bbox=(x1, y1, x2, y2),
                 center=center,
-                track_id=track_id,
+                track_id=track_id
             ))
         
         return detections
@@ -413,9 +512,11 @@ class XGVideoProcessor:
         self,
         detector: Optional[FootballDetector] = None,
         homography: Optional[HomographyTransformer] = None,
+        keypoint_detector: Optional[PitchKeypointDetector] = None,
     ):
         self.detector = detector
         self.homography = homography or HomographyTransformer()
+        self.keypoint_detector = keypoint_detector or PitchKeypointDetector()
         self.xg_calc = SimpleXGCalculator()
         
         # State for tracking
@@ -553,7 +654,13 @@ class XGVideoProcessor:
         """
         output = frame.copy()
         
-        # Detect objects
+        # 1. Update Homography via Keypoints (Auto-Calibration)
+        if self.keypoint_detector and self.keypoint_detector.is_active:
+            kpts = self.keypoint_detector.detect_keypoints(frame)
+            if len(kpts) >= 4:
+                self.homography.update_from_keypoints(kpts)
+        
+        # 2. Detect objects
         if self.detector:
             detections = self.detector.detect(frame)
             
@@ -563,6 +670,18 @@ class XGVideoProcessor:
             gk = None
             
             for det in detections:
+                # Filter detections
+                if det.class_name == "ball" and det.confidence < 0.12:
+                    w = det.bbox[2] - det.bbox[0]
+                    h = det.bbox[3] - det.bbox[1]
+                    area = w * h
+                    if area < 20 or area > 500:
+                        continue
+                elif det.class_name == "player" and det.confidence < 0.5:
+                    continue
+                elif det.class_name not in ["player", "ball"] and det.confidence < 0.5:
+                    continue
+
                 if det.class_name == "ball":
                     ball = det
                 elif det.class_name == "goalkeeper":
@@ -598,7 +717,7 @@ class XGVideoProcessor:
                         output, standard_xg, vision_xg, contribs
                     )
                     
-                except Exception as e:
+                except Exception:
                     # Homography might fail for out-of-bounds points
                     pass
         

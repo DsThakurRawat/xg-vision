@@ -15,12 +15,16 @@ import numpy as np
 import cv2
 import json
 import os
+import logging
 from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict
 from collections import deque
+from pydantic import Field
 
-from src.cv_integration import Detection, PitchCoordinate, FootballDetector, HomographyTransformer, SimpleXGCalculator, COLORS, PITCH_LENGTH, PITCH_WIDTH
+from src.cv_integration import Detection, FootballDetector, HomographyTransformer, SimpleXGCalculator, PITCH_LENGTH, PITCH_WIDTH
 from src.keypoint_tracker import PitchKeypointDetector, REFERENCE_KEYPOINTS_METERS
+from src.analytics.reid_engine import ReIDFeatureExtractor
+from src.config import settings
 
 # =============================================================================
 # DATA CLASSES & EXTENSIONS
@@ -37,10 +41,20 @@ class TrackedPlayer:
     assigned_team: Optional[str] = None  # "home", "away", "gk", "referee"
     confidence_score: float = 0.0
     
+    embedding_buffer: deque = Field(default_factory=lambda: deque(maxlen=settings.REID_BUFFER_SIZE))
+    
     def __post_init__(self):
         # Store last N colors to smooth out lighting changes/occlusions
         if not hasattr(self, 'color_history') or self.color_history is None:
             self.color_history = deque(maxlen=30)
+        if not hasattr(self, 'embedding_buffer') or self.embedding_buffer is None:
+            self.embedding_buffer = deque(maxlen=settings.REID_BUFFER_SIZE)
+            
+    def get_mean_embedding(self) -> Optional[np.ndarray]:
+        """Calculate the average neural embedding for stable identification."""
+        if not self.embedding_buffer:
+            return None
+        return np.mean(np.array(self.embedding_buffer), axis=0)
             
     def get_smoothed_color(self) -> Optional[Tuple[int, int, int]]:
         """Return the median color from history to avoid flicker."""
@@ -199,7 +213,10 @@ class PlayerTracker(FootballDetector):
     def __init__(self, model_path: Optional[str] = None, seed_home_bgr: Optional[Tuple[int, int, int]] = None, seed_away_bgr: Optional[Tuple[int, int, int]] = None):
         super().__init__(model_path)
         self.color_extractor = TeamColorExtractor(n_teams=2, seed_home_bgr=seed_home_bgr, seed_away_bgr=seed_away_bgr) 
+        self.reid_engine = ReIDFeatureExtractor()
         self.active_tracks: Dict[int, TrackedPlayer] = {}
+        self.gallery: Dict[int, TrackedPlayer] = {} # Lost tracks for Re-ID recovery
+        self.track_age: Dict[int, int] = {} # Keep track of how long a track has been lost
         
     def is_on_pitch(self, frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> bool:
         """Check if the bottom of the bounding box (the feet) is standing on or near green grass."""
@@ -252,14 +269,19 @@ class PlayerTracker(FootballDetector):
             
             # Map COCO or custom classes
             if hasattr(self, 'using_coco') and self.using_coco:
-                if class_id == 0: class_name = "player"
-                elif class_id == 32: class_name = "ball"
-                else: continue
+                if class_id == 0:
+                    class_name = "player"
+                elif class_id == 32:
+                    class_name = "ball"
+                else:
+                    continue
             else:
                 det_classes = {0: "player", 1: "goalkeeper", 2: "referee", 3: "ball"}
                 class_name = det_classes.get(class_id, "unknown")
                 
             # Precision thresholds (Balls are tiny - need lower conf threshold and size filter)
+            x1, y1, x2, y2 = map(int, box.xyxy[0])
+            
             if class_name == "ball" and conf < 0.12:
                 # Approximate area from bbox width*height; ignore unrealistic sizes
                 w = x2 - x1
@@ -267,10 +289,10 @@ class PlayerTracker(FootballDetector):
                 area = w * h
                 if area < 20 or area > 500:
                     continue
-            elif class_name == "player" and conf < conf_threshold: continue
-            elif class_name not in ["ball", "player"] and conf < conf_threshold: continue
-            
-            x1, y1, x2, y2 = map(int, box.xyxy[0])
+            elif class_name == "player" and conf < conf_threshold:
+                continue
+            elif class_name != "player" and class_name != "ball" and conf < conf_threshold:
+                continue
             
             # Filter non-pitch people (cameramen, substitutes behind ad boards)
             if class_name == "player":
@@ -280,6 +302,33 @@ class PlayerTracker(FootballDetector):
             center = ((x1 + x2) // 2, (y1 + y2) // 2)
             tid = int(box.id) if box.id is not None else None
             
+            # --- Deep Re-ID Global ID Linking ---
+            # If tracking lost ID but we have a new detection, try to recover from Gallery
+            if tid is None and class_name == "player":
+                img_h, img_w = frame.shape[:2]
+                crop = frame[max(0, y1):min(img_h, y2), max(0, x1):min(img_w, x2)]
+                new_emb = self.reid_engine.extract(crop)
+                
+                best_sim = -1
+                best_tid = None
+                
+                for gid, gplayer in self.gallery.items():
+                    g_emb = gplayer.get_mean_embedding()
+                    if g_emb is not None:
+                        sim = self.reid_engine.compute_similarity(new_emb, g_emb)
+                        if sim > best_sim:
+                            best_sim = sim
+                            best_tid = gid
+                
+                if best_tid is not None and best_sim > settings.REID_SIMILARITY_THRESHOLD:
+                    tid = best_tid
+                    # Move from Gallery back to Active
+                    self.active_tracks[tid] = self.gallery.pop(tid)
+                    self.track_age.pop(tid, None)
+                    import logging
+                    logging.info(f"✨ Deep Re-ID Recovered Track ID: {tid} (Sim: {best_sim:.2f})")
+            # ------------------------------------
+
             det = Detection(
                 class_id=class_id, class_name=class_name, confidence=conf,
                 bbox=(x1, y1, x2, y2), center=center, track_id=tid
@@ -299,10 +348,36 @@ class PlayerTracker(FootballDetector):
                 track_info = self.active_tracks[tid]
                 track_info.last_center = det.center
                 track_info.last_bbox = det.bbox
-                if color: track_info.color_history.append(color)
+                if color:
+                    track_info.color_history.append(color)
+                
+                # Update Embedding Buffer
+                img_h, img_w = frame.shape[:2]
+                crop = frame[max(0, y1):min(img_h, y2), max(0, x1):min(img_w, x2)]
+                emb = self.reid_engine.extract(crop)
+                track_info.embedding_buffer.append(emb)
                     
             advanced_detections.append(det)
             
+        # 4. Gallery Maintenance (Move lost ids to Gallery, cleanup old ones)
+        curr_tids = {d.track_id for d in advanced_detections if d.track_id is not None}
+        lost_tids = [tid for tid in self.active_tracks if tid not in curr_tids]
+        
+        for tid in lost_tids:
+            self.gallery[tid] = self.active_tracks.pop(tid)
+            self.track_age[tid] = 0
+            
+        # Age gallery tracks and remove stale ones
+        stale_tids = []
+        for tid in self.gallery:
+            self.track_age[tid] += 1
+            if self.track_age[tid] > settings.GALLERY_MAX_AGE:
+                stale_tids.append(tid)
+        
+        for tid in stale_tids:
+            self.gallery.pop(tid)
+            self.track_age.pop(tid)
+
         # 2. Dynamic Team Calibration (Updates K-Means centroids using CURRENT active players)
         active_tids = [d.track_id for d in advanced_detections if d.class_name == "player" and d.track_id is not None]
         active_colors = []
@@ -684,7 +759,9 @@ class AdvancedXGVideoProcessor:
 # CLI entry‑point – run the advanced pipeline on any MP4 file
 # --------------------------------------------------------------
 if __name__ == "__main__":
-    import argparse, os, logging
+    import argparse
+    import os
+    import logging
     from tqdm import tqdm
     
     # Set up basic logging
@@ -760,5 +837,7 @@ if __name__ == "__main__":
 
     except Exception as e:
         logger.critical(f"Pipeline failed: {str(e)}", exc_info=True)
-        if 'cap' in locals() and cap is not None: cap.release()
-        if 'out' in locals() and out is not None: out.release()
+        if 'cap' in locals() and cap is not None:
+            cap.release()
+        if 'out' in locals() and out is not None:
+            out.release()

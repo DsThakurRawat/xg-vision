@@ -18,13 +18,14 @@ import cv2
 import json
 import os
 import logging
-from typing import List, Tuple, Optional, Dict
+from typing import List, Optional
 
 from src.cv_integration import (
-    Detection, PitchCoordinate, SimpleXGCalculator,
-    HomographyTransformer, PITCH_LENGTH, PITCH_WIDTH
+    Detection, SimpleXGCalculator,
+    HomographyTransformer
 )
-from pG_vision.transformer_tracker import TransformerTracker
+from src.config import settings
+from src.keypoint_tracker import PitchKeypointDetector
 
 import time
 import threading
@@ -105,12 +106,13 @@ class PGVideoProcessor:
         # Choose detection engine
         self.model_type = model_type
         if model_type == "rtdetr":
+            from pG_vision.transformer_tracker import TransformerTracker
             self.detector = TransformerTracker(
-                model_path="rtdetr-l.pt",
-                seed_home_bgr=SEED_HOME,
-                seed_away_bgr=SEED_AWAY
+                model_path=settings.RTDETR_MODEL,
+                seed_home_bgr=SEED_HOME or settings.COLORS["home"],
+                seed_away_bgr=SEED_AWAY or settings.COLORS["away"]
             )
-            logger.info("Using RT-DETR Transformer tracker")
+            logger.info(f"Using RT-DETR Transformer tracker ({settings.RTDETR_MODEL})")
         else:
             # Fallback to YOLO-based tracker from existing pipeline
             from src.cv_advanced import PlayerTracker
@@ -121,10 +123,11 @@ class PGVideoProcessor:
             logger.info("Using YOLOv8 tracker (fallback)")
         
         self.homography = HomographyTransformer()
+        self.keypoint_detector = PitchKeypointDetector()
         self.xg_calc = SimpleXGCalculator()
         
-        # Performance tuning
-        self.frame_skip_interval = 2
+        # Performance tuning from config
+        self.frame_skip_interval = settings.FRAME_SKIP_INTERVAL
         self.last_drawn_frame = None
         
         import torch
@@ -199,10 +202,26 @@ class PGVideoProcessor:
 
     def draw_overlay(self, frame: np.ndarray, detections: List[Detection],
                      show_tactics: bool = False) -> np.ndarray:
-        """Draw the full sleek overlay with all features."""
+        """
+        Draw the full sleek analytics overlay with all features.
+        
+        Args:
+            frame (np.ndarray): The raw video frame.
+            detections (List[Detection]): List of Pydantic Detection objects.
+            show_tactics (bool): Whether to draw the tactical GNN visualization.
+            
+        Returns:
+            np.ndarray: The frame with overlays drawn.
+        """
         out_frame = frame.copy()
         
-        # Dynamic team colors from extractor
+        # 1. Update Homography (Auto-Calibration)
+        if hasattr(self, 'keypoint_detector') and self.keypoint_detector and self.keypoint_detector.is_active:
+            kpts = self.keypoint_detector.detect_keypoints(frame)
+            if len(kpts) >= 4:
+                self.homography.update_from_keypoints(kpts)
+        
+        # 2. Dynamic team colors from extractor
         team_colors = self.detector.color_extractor.team_colors
         base_home = team_colors.get('home', (255, 255, 255))
         base_away = team_colors.get('away', (200, 200, 200))
@@ -223,7 +242,7 @@ class PGVideoProcessor:
             # Strict pitch confines filter
             try:
                 pitch_coord = self.homography.pixel_to_pitch(det.bottom_center)
-                if not (0 <= pitch_coord.x <= PITCH_LENGTH and 0 <= pitch_coord.y <= PITCH_WIDTH):
+                if not (0 <= pitch_coord.x <= settings.PITCH_LENGTH and 0 <= pitch_coord.y <= settings.PITCH_WIDTH):
                     continue
             except (ValueError, AttributeError):
                 pass
@@ -402,8 +421,11 @@ class PGVideoProcessor:
 # =============================================================================
 if __name__ == "__main__":
     import argparse
+    import os
+    import json
+    import logging
     from tqdm import tqdm
-    
+    from src.config import settings
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s - %(levelname)s - %(message)s',
